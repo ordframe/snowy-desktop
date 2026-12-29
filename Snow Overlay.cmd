@@ -4,7 +4,7 @@
 @echo off
 setlocal
 set "DIR=%LOCALAPPDATA%\SnowOverlay"
-set "EXE=%DIR%\SnowOverlay-2.exe"
+set "EXE=%DIR%\SnowOverlay-3.exe"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if exist "%EXE%" goto run
@@ -24,10 +24,12 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 static class Native
 {
@@ -253,6 +255,86 @@ class SnowWindow : Form
     }
 }
 
+// Tray settings as "name=number" lines. Read once at startup, written only when a setting is clicked.
+static class Settings
+{
+    static readonly string file = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "SnowOverlay", "settings.txt");
+    static readonly Dictionary<string, int> values = Load();
+
+    static Dictionary<string, int> Load()
+    {
+        Dictionary<string, int> d = new Dictionary<string, int>();
+        try
+        {
+            foreach (string line in File.ReadAllLines(file))
+            {
+                string[] kv = line.Split('=');
+                int v;
+                if (kv.Length == 2 && int.TryParse(kv[1], out v)) d[kv[0].Trim()] = v;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return d;
+    }
+
+    public static int Get(string name, int count, int fallback)
+    {
+        int v;
+        return values.TryGetValue(name, out v) && v >= 0 && v < count ? v : fallback;
+    }
+
+    public static void Set(string name, int value)
+    {
+        values[name] = value;
+        List<string> lines = new List<string>();
+        foreach (KeyValuePair<string, int> kv in values) lines.Add(kv.Key + "=" + kv.Value);
+        try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllLines(file, lines.ToArray()); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}
+
+// "Start with Windows", kept in the current user's Run key. No admin rights needed.
+static class Autostart
+{
+    const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string Approved = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const string Name = "SnowOverlay";
+
+    static bool Registered
+    {
+        get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Run)) return k != null && k.GetValue(Name) != null; }
+    }
+
+    public static bool Enabled
+    {
+        get
+        {
+            if (!Registered) return false;
+            // Task Manager turns an entry off by storing an odd first byte here
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Approved))
+            {
+                byte[] b = k == null ? null : k.GetValue(Name) as byte[];
+                return b == null || b.Length == 0 || (b[0] & 1) == 0;
+            }
+        }
+        set
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Approved, true)) if (k != null) k.DeleteValue(Name, false);
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Run))
+                if (value) k.SetValue(Name, "\"" + Application.ExecutablePath + "\""); else k.DeleteValue(Name, false);
+        }
+    }
+
+    // A new version has a new file name, so point an existing entry at the program that is running now.
+    public static void Refresh()
+    {
+        if (!Registered) return;
+        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Run)) k.SetValue(Name, "\"" + Application.ExecutablePath + "\"");
+    }
+}
+
 class App : ApplicationContext
 {
     readonly List<SnowWindow> windows = new List<SnowWindow>();
@@ -261,9 +343,9 @@ class App : ApplicationContext
     readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     readonly EventWaitHandle quit;
     double last;
-    int amount = 110;
-    double opacity = 0.5;
-    bool paused, square, pauseOnFullscreen = true, rebuild = true;
+    int amount;
+    double opacity;
+    bool paused, square, pauseOnFullscreen, rebuild = true;
 
     public App(EventWaitHandle q)
     {
@@ -277,28 +359,36 @@ class App : ApplicationContext
         };
         m.Items.Add(p);
         ToolStripMenuItem f = new ToolStripMenuItem("Pause on fullscreen");
-        f.Checked = pauseOnFullscreen;
-        f.Click += delegate { pauseOnFullscreen = !pauseOnFullscreen; f.Checked = pauseOnFullscreen; };
+        f.Checked = pauseOnFullscreen = Settings.Get(f.Text, 2, 1) == 1;
+        f.Click += delegate { f.Checked = pauseOnFullscreen = !pauseOnFullscreen; Settings.Set(f.Text, pauseOnFullscreen ? 1 : 0); };
         m.Items.Add(f);
         m.Items.Add(Group("Shape", new string[] { "Round", "Square" }, 0, delegate(int i) { square = i == 1; }));
         m.Items.Add(Group("Amount", new string[] { "Light", "Normal", "Heavy" }, 1, delegate(int i) { amount = new int[] { 50, 110, 260 }[i]; }));
         m.Items.Add(Group("Visibility", new string[] { "Subtle", "Medium", "Strong" }, 0, delegate(int i) { opacity = new double[] { 0.5, 0.7, 0.95 }[i]; }));
         m.Items.Add(new ToolStripSeparator());
+        Autostart.Refresh();
+        ToolStripMenuItem a = new ToolStripMenuItem("Start with Windows");
+        a.Checked = Autostart.Enabled;
+        a.Click += delegate { Autostart.Enabled = !a.Checked; a.Checked = Autostart.Enabled; };
+        m.Opening += delegate { a.Checked = Autostart.Enabled; };
+        m.Items.Add(a);
         m.Items.Add("Quit", null, delegate { Quit(); });
         tray.Icon = MakeIcon(); tray.Text = "Snow Overlay"; tray.ContextMenuStrip = m; tray.Visible = true;
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += delegate { rebuild = true; };
+        SystemEvents.DisplaySettingsChanged += delegate { rebuild = true; };
         timer.Interval = 30; timer.Tick += Tick; timer.Start();
     }
 
-    static ToolStripMenuItem Group(string title, string[] names, int start, Action<int> set)
+    static ToolStripMenuItem Group(string title, string[] names, int fallback, Action<int> set)
     {
+        int start = Settings.Get(title, names.Length, fallback);
+        set(start);
         ToolStripMenuItem g = new ToolStripMenuItem(title);
         for (int i = 0; i < names.Length; i++)
         {
             int n = i;
             ToolStripMenuItem it = new ToolStripMenuItem(names[i]);
             it.Checked = i == start;
-            it.Click += delegate { foreach (ToolStripMenuItem o in g.DropDownItems) o.Checked = o == it; set(n); };
+            it.Click += delegate { foreach (ToolStripMenuItem o in g.DropDownItems) o.Checked = o == it; set(n); Settings.Set(title, n); };
             g.DropDownItems.Add(it);
         }
         return g;

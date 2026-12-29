@@ -23,18 +23,19 @@ You need Windows 10 or 11. The build uses the C# compiler from .NET Framework 4,
 | Shape | Round, Square | Round |
 | Amount | Light, Normal, Heavy | Normal |
 | Visibility | Subtle, Medium, Strong | Subtle |
+| Start with Windows | On, off | Off |
 
 **Pause on fullscreen** hides the snow while a game, video or other window is fullscreen or borderless fullscreen. It works per monitor, so a game on one screen doesn't stop the snow on the other. Normal maximized windows don't count as fullscreen.
 
-Settings go back to their defaults when you restart the program.
+Your settings are saved, except **Pause**, which is always off after a restart.
 
 ## Uninstall
 
-Quit the program, then delete `Snow Overlay.cmd` and the folder `%LOCALAPPDATA%\SnowOverlay`.
+Turn off **Start with Windows**, quit the program, then delete `Snow Overlay.cmd` and the folder `%LOCALAPPDATA%\SnowOverlay`.
 
 ## Changing the code
 
-The C# source is in `Snow Overlay.cmd`, below the batch part at the top. The built program is reused on later starts, so raise the number in `SnowOverlay-2.exe` near the top of the file whenever you change the code. Otherwise the old version keeps running.
+The C# source is in `Snow Overlay.cmd`, below the batch part at the top. The built program is reused on later starts, so raise the number in `SnowOverlay-3.exe` near the top of the file whenever you change the code. Otherwise the old version keeps running.
 
 ## License
 

@@ -1,0 +1,2 @@
+# The .cmd file needs its CRLF line endings, so git must not convert them.
+*.cmd -text
